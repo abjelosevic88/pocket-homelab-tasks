@@ -207,6 +207,10 @@ func (s *Store) DeleteList(ctx context.Context, uid, id, moveTo int64) error {
 	if l.IsInbox {
 		return ErrConflict
 	}
+	var gone []int64 // tasks deleted with the list
+	if moveTo <= 0 {
+		gone = s.idsWhere(ctx, `list_id = ? AND user_id = ?`, id, uid)
+	}
 	seq := s.NextSeq(ctx)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -237,7 +241,14 @@ func (s *Store) DeleteList(ctx context.Context, uid, id, moveTo int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE user_settings SET value = '0' WHERE user_id = ? AND key = 'default_list_id' AND value = ?`, uid, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.taskChanged(uid, gone...)
+	if s.ListDeleted != nil {
+		s.ListDeleted(uid, id)
+	}
+	return nil
 }
 
 // ---- sections ----

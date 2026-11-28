@@ -58,6 +58,9 @@ type Server struct {
 	syncMu    sync.Mutex
 	syncState map[int64]*ncState // per user
 	syncNow   chan int64
+
+	refs         refsQueue // tasks whose links Core should hear about
+	backfillOnce sync.Once
 }
 
 // New creates a server.
@@ -68,6 +71,8 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger, webFS fs.FS) *Se
 	s.core = core.New(cfg.CoreURL, core.Options{DB: st.DB, TokenFile: cfg.DataDir + "/core.token", UserAgent: ua, ServiceCache: time.Minute, ServiceStale: 15 * time.Minute})
 	s.rp, s.auth = s.newRP(), s.newAuth()
 	s.modes = &appkit.ModeReporter{Core: s.core, Modes: s.connModes, Log: s.log}
+	s.refs = refsQueue{set: map[refKey]bool{}, kick: make(chan struct{}, 1)}
+	st.TaskChanged, st.ListDeleted = s.queueRefs, s.dropListRefs
 	return s
 }
 
@@ -117,6 +122,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	go s.reminderLoop(ctx)
 	go s.syncLoop(ctx)
 	if s.core.Configured() {
+		go s.refsLoop(ctx)
 		go s.coreLoop(ctx)
 	}
 	return nil
@@ -265,6 +271,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/tasks/{id}/attachments", s.handleUploadAttachment)
 			r.Get("/tasks/{id}/attachments/{aid}", s.handleGetAttachment)
 			r.Delete("/tasks/{id}/attachments/{aid}", s.handleDeleteAttachment)
+			r.Post("/tasks/{id}/attachments/pocket", s.handleAttachFromPocket)
 
 			r.Get("/tags", s.handleTags)
 			r.Put("/tags/{tag}", s.handleRenameTag)
@@ -314,6 +321,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/pocket/day/{date}", core.DayHandler(s.pocketDay))
 			r.Get("/pocket/widget", core.WidgetHandler(s.pocketWidget))
 			r.Post("/pocket/capture", capabilities.Capture.CaptureHandler(s.pocketCapture))
+			r.Get("/pocket/backlinks", s.core.BacklinksHandler("tasks", backlinksEmail))
 		})
 	})
 
@@ -431,6 +439,7 @@ func (s *Server) coreLoop(ctx context.Context) {
 		} else {
 			wait = 30 * time.Minute
 			s.modes.Report(ctx)
+			s.backfillOnce.Do(func() { go s.backfillRefs(ctx) })
 		}
 		select {
 		case <-ctx.Done():
@@ -455,6 +464,7 @@ func (s *Server) manifest() core.Manifest {
 		Services:     serviceUses,
 		Portable:     portable,
 		Capabilities: capabilities,
+		Entities:     entities,
 	}
 	if s.cfg.BaseURL != "" {
 		m.OIDC = &core.OIDCRequest{RedirectURIs: []string{s.cfg.BaseURL + "/api/v1/auth/oidc/callback"}}

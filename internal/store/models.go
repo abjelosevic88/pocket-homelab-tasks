@@ -1,6 +1,10 @@
 package store
 
-import "github.com/abjelosevic88/pocket-homelab-tasks/internal/ical"
+import (
+	"fmt"
+
+	"github.com/abjelosevic88/pocket-homelab-tasks/internal/ical"
+)
 
 // User is an account that can sign in. The first user is the admin; admins
 // manage other users. Every user has their own lists and tasks.
@@ -71,7 +75,8 @@ type Section struct {
 	SortOrder float64 `json:"sort_order"`
 }
 
-// Attachment is a file kept with a task.
+// Attachment is a file kept with a task: uploaded here (Path), or kept in
+// another Pocket app and attached by reference (URI, Link, App; no Path).
 type Attachment struct {
 	ID        int64  `json:"id"`
 	UserID    int64  `json:"-"`
@@ -80,8 +85,20 @@ type Attachment struct {
 	Size      int64  `json:"size"`
 	Type      string `json:"type"`
 	Path      string `json:"-"`
+	URI       string `json:"uri,omitempty"`
+	Link      string `json:"-"`
+	App       string `json:"app,omitempty"`
 	URL       string `json:"url"`
 	CreatedAt string `json:"created_at"`
+}
+
+// fill sets the address an attachment opens at.
+func (a *Attachment) fill() {
+	if a.URI != "" {
+		a.URL = a.Link
+		return
+	}
+	a.URL = fmt.Sprintf("/api/v1/tasks/%d/attachments/%d", a.TaskID, a.ID)
 }
 
 // Repeat is the API shape of a recurrence.

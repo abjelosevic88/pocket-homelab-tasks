@@ -4,7 +4,8 @@ export interface User { id: number; email: string; name: string; username: strin
 export type TaskStatus = 'open' | 'in_progress' | 'done' | 'cancelled'
 export interface Repeat { rrule: string; from: 'due' | 'completion' }
 export interface Alarm { trigger: string; description?: string }
-export interface Attachment { id: number; name: string; size: number; type: string; url: string }
+/** uri/app are set for a file kept in another Pocket app (attached by reference; url opens it there). */
+export interface Attachment { id: number; name: string; size: number; type: string; url: string; uri?: string; app?: string }
 
 export interface Task {
   id: number; uid: string; list_id: number; section_id: number | null; parent_id: number | null
@@ -24,7 +25,7 @@ export interface Task {
   attachments: Attachment[]
   list?: { id: number; name: string; color: string }
   overdue: boolean
-  etag: string; created_at: string; updated_at: string
+  etag: string; created_at: string; updated_at: string; deleted_at?: string
   // GET /tasks/{id} only
   activity?: Activity[]
   // GET /search only

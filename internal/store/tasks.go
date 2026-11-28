@@ -117,15 +117,13 @@ func (s *Store) hydrate(ctx context.Context, tasks []*Task) error {
 		}
 	}
 	rows.Close()
-	rows, err = s.DB.QueryContext(ctx, `SELECT id, user_id, task_id, name, size, type, path, created_at FROM attachments WHERE task_id IN `+in+` ORDER BY id`)
+	rows, err = s.DB.QueryContext(ctx, `SELECT `+attachmentCols+` FROM attachments WHERE task_id IN `+in+` ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var a Attachment
-		if rows.Scan(&a.ID, &a.UserID, &a.TaskID, &a.Name, &a.Size, &a.Type, &a.Path, &a.CreatedAt) == nil {
-			a.URL = fmt.Sprintf("/api/v1/tasks/%d/attachments/%d", a.TaskID, a.ID)
-			byID[a.TaskID].Attachments = append(byID[a.TaskID].Attachments, a)
+		if a, err := scanAttachment(rows); err == nil {
+			byID[a.TaskID].Attachments = append(byID[a.TaskID].Attachments, *a)
 		}
 	}
 	rows.Close()
@@ -469,7 +467,11 @@ func (s *Store) InsertTask(ctx context.Context, t *Task, after ...core.CommitHoo
 	if _, err := tx.ExecContext(ctx, `UPDATE lists SET seq = ?, updated_at = ? WHERE id = ?`, t.Seq, now, t.ListID); err != nil {
 		return err
 	}
-	return core.Commit(tx, after...)
+	if err := core.Commit(tx, after...); err != nil {
+		return err
+	}
+	s.taskChanged(t.UserID, t.ID)
+	return nil
 }
 
 // UpdateTask saves every column of a task and bumps its change number. When
@@ -521,7 +523,11 @@ func (s *Store) UpdateTask(ctx context.Context, t *Task, after ...core.CommitHoo
 	if _, err := tx.ExecContext(ctx, `UPDATE lists SET seq = ?, updated_at = ? WHERE id = ?`, t.Seq, now, t.ListID); err != nil {
 		return err
 	}
-	return core.Commit(tx, after...)
+	if err := core.Commit(tx, after...); err != nil {
+		return err
+	}
+	s.taskChanged(t.UserID, t.ID)
+	return nil
 }
 
 func (s *Store) writeExtras(ctx context.Context, tx *sql.Tx, t *Task) error {
@@ -656,7 +662,11 @@ func (s *Store) SoftDeleteTask(ctx context.Context, uid, id int64, after ...core
 	if _, err := tx.ExecContext(ctx, `UPDATE lists SET seq = ?, updated_at = ? WHERE id = ?`, seq, now, t.ListID); err != nil {
 		return err
 	}
-	return core.Commit(tx, after...)
+	if err := core.Commit(tx, after...); err != nil {
+		return err
+	}
+	s.taskChanged(uid, ids...)
+	return nil
 }
 
 // RestoreTask brings a task (and its subtasks) back from the trash.
@@ -684,7 +694,8 @@ func (s *Store) RestoreTask(ctx context.Context, uid, id int64) error {
 			}
 		}
 	}
-	for _, x := range append([]int64{id}, s.childIDs(ctx, tx, id)...) {
+	ids := append([]int64{id}, s.childIDs(ctx, tx, id)...)
+	for _, x := range ids {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET deleted_at = '', seq = ?, updated_at = ? WHERE id = ? AND user_id = ?`, seq, now, x, uid); err != nil {
 			return err
 		}
@@ -695,7 +706,11 @@ func (s *Store) RestoreTask(ctx context.Context, uid, id int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE lists SET seq = ?, updated_at = ? WHERE id = ?`, seq, now, t.ListID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.taskChanged(uid, ids...)
+	return nil
 }
 
 func (s *Store) childIDs(ctx context.Context, tx *sql.Tx, id int64) []int64 {
@@ -718,6 +733,7 @@ func (s *Store) childIDs(ctx context.Context, tx *sql.Tx, id int64) []int64 {
 // the attachment paths to remove.
 func (s *Store) PurgeTask(ctx context.Context, uid, id int64) ([]string, error) {
 	paths := s.attachmentPaths(ctx, uid, id)
+	ids := s.idsWhere(ctx, `user_id = ? AND (id = ? OR parent_id = ?)`, uid, id, id)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -733,7 +749,28 @@ func (s *Store) PurgeTask(ctx context.Context, uid, id int64) ([]string, error) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return paths, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.taskChanged(uid, ids...)
+	return paths, nil
+}
+
+// idsWhere lists the ids of the person's tasks matching a condition.
+func (s *Store) idsWhere(ctx context.Context, where string, args ...any) []int64 {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM tasks WHERE `+where, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (s *Store) attachmentPaths(ctx context.Context, uid, id int64) []string {
@@ -775,7 +812,12 @@ func (s *Store) PurgeTrash(ctx context.Context, uid int64, days int) ([]string, 
 		}
 	}
 	// orphans whose parent was purged
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM tasks WHERE user_id = ? AND deleted_at <> '' AND deleted_at < ?`, uid, cutoff)
+	orphans := s.idsWhere(ctx, `user_id = ? AND deleted_at <> '' AND deleted_at < ?`, uid, cutoff)
+	if res, err := s.DB.ExecContext(ctx, `DELETE FROM tasks WHERE user_id = ? AND deleted_at <> '' AND deleted_at < ?`, uid, cutoff); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			s.taskChanged(uid, orphans...)
+		}
+	}
 	return paths, nil
 }
 
@@ -903,36 +945,59 @@ func (s *Store) TaggedIDs(ctx context.Context, uid int64, tag string) []int64 {
 
 // ---- attachments ----
 
-// AddAttachment records a stored file.
+const attachmentCols = `id, user_id, task_id, name, size, type, path, uri, link, app, created_at`
+
+func scanAttachment(row interface{ Scan(...any) error }) (*Attachment, error) {
+	var a Attachment
+	if err := row.Scan(&a.ID, &a.UserID, &a.TaskID, &a.Name, &a.Size, &a.Type, &a.Path, &a.URI, &a.Link, &a.App, &a.CreatedAt); err != nil {
+		return nil, notFound(err)
+	}
+	a.fill()
+	return &a, nil
+}
+
+// AddAttachment records a stored file, or a file kept in another Pocket app
+// (URI set, no Path). The task must be the person's.
 func (s *Store) AddAttachment(ctx context.Context, a *Attachment) error {
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO attachments (user_id, task_id, name, size, type, path) VALUES (?, ?, ?, ?, ?, ?)`, a.UserID, a.TaskID, a.Name, a.Size, a.Type, a.Path)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO attachments (user_id, task_id, name, size, type, path, uri, link, app)
+		SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM tasks WHERE id = ? AND user_id = ?`, a.UserID, a.Name, a.Size, a.Type, a.Path, a.URI, a.Link, a.App, a.TaskID, a.UserID)
 	if err != nil {
 		return err
 	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
 	a.ID, _ = res.LastInsertId()
 	a.CreatedAt = Now()
-	a.URL = fmt.Sprintf("/api/v1/tasks/%d/attachments/%d", a.TaskID, a.ID)
+	a.fill()
+	s.taskChanged(a.UserID, a.TaskID)
 	return nil
+}
+
+// HasAttachmentURI reports whether the task already carries that pocket:// item.
+func (s *Store) HasAttachmentURI(ctx context.Context, uid, taskID int64, uri string) bool {
+	var n int
+	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM attachments WHERE user_id = ? AND task_id = ? AND uri = ?`, uid, taskID, uri).Scan(&n)
+	return n > 0
 }
 
 // GetAttachment returns one attachment of a task.
 func (s *Store) GetAttachment(ctx context.Context, uid, taskID, id int64) (*Attachment, error) {
-	var a Attachment
-	if err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, task_id, name, size, type, path, created_at FROM attachments WHERE id = ? AND task_id = ? AND user_id = ?`, id, taskID, uid).Scan(&a.ID, &a.UserID, &a.TaskID, &a.Name, &a.Size, &a.Type, &a.Path, &a.CreatedAt); err != nil {
-		return nil, notFound(err)
-	}
-	a.URL = fmt.Sprintf("/api/v1/tasks/%d/attachments/%d", a.TaskID, a.ID)
-	return &a, nil
+	return scanAttachment(s.DB.QueryRowContext(ctx, `SELECT `+attachmentCols+` FROM attachments WHERE id = ? AND task_id = ? AND user_id = ?`, id, taskID, uid))
 }
 
-// DeleteAttachment removes the row and returns the file path.
+// DeleteAttachment removes the row and returns the file path ("" for one
+// kept in another app).
 func (s *Store) DeleteAttachment(ctx context.Context, uid, taskID, id int64) (string, error) {
 	a, err := s.GetAttachment(ctx, uid, taskID, id)
 	if err != nil {
 		return "", err
 	}
-	_, err = s.DB.ExecContext(ctx, `DELETE FROM attachments WHERE id = ?`, id)
-	return a.Path, err
+	if _, err = s.DB.ExecContext(ctx, `DELETE FROM attachments WHERE id = ? AND user_id = ?`, id, uid); err != nil {
+		return "", err
+	}
+	s.taskChanged(uid, taskID)
+	return a.Path, nil
 }
 
 // ---- activity ----

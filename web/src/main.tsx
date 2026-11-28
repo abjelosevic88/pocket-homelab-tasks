@@ -1,6 +1,8 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { api, V1 } from './lib/api'
+import type { Task } from './lib/types'
 import './styles/base.css'
 import './styles/app.css'
 import './styles/tasks.css'
@@ -25,6 +27,18 @@ function Gate({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+/** /task/:id — the address other Pocket apps open a task at: its list, with the task open. */
+function OpenTask() {
+  const { id } = useParams()
+  const [to, setTo] = useState('')
+  useEffect(() => {
+    api.get<Task>(`${V1}/tasks/${id}`)
+      .then(t => setTo(t.deleted_at ? '/trash' : `/list/${t.list_id}?task=${t.id}`))
+      .catch(() => setTo('/today'))
+  }, [id])
+  return to ? <Navigate to={to} replace /> : <Loading />
+}
+
 function App() {
   return (
     <Routes>
@@ -45,6 +59,7 @@ function App() {
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/search" element={<Search />} />
         <Route path="/trash" element={<Trash />} />
+        <Route path="/task/:id" element={<OpenTask />} />
         <Route path="*" element={<Navigate to="/today" replace />} />
       </Route>
     </Routes>

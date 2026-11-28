@@ -32,6 +32,20 @@ var ErrConflict = errors.New("already exists")
 type Store struct {
 	DB  *sql.DB
 	log *slog.Logger
+
+	// TaskChanged (optional) hears about every task written, trashed,
+	// restored, deleted for good or whose attachments changed, after the
+	// write is committed. Pocket Core's cross-app links ride on it.
+	TaskChanged func(uid int64, ids ...int64)
+	// ListDeleted (optional) hears about a list deleted, after the commit.
+	ListDeleted func(uid, id int64)
+}
+
+// taskChanged tells TaskChanged, if anyone listens.
+func (s *Store) taskChanged(uid int64, ids ...int64) {
+	if s.TaskChanged != nil && len(ids) > 0 {
+		s.TaskChanged(uid, ids...)
+	}
 }
 
 // Open opens (and creates if needed) the SQLite database and runs migrations.

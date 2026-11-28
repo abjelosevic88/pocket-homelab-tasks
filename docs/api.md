@@ -44,7 +44,7 @@ interface Task {
   sort_order: number
   subtasks?: Task[]                                  // on GET /tasks/{id} and in list answers when nest=1 (one level)
   subtask_count: number; subtask_done: number
-  attachments: { id: number; name: string; size: number; type: string; url: string }[]
+  attachments: { id: number; name: string; size: number; type: string; url: string; uri?: string; app?: string }[]  // uri/app: kept in another Pocket app, url opens it there
   list?: { id: number; name: string; color: string }  // on view answers
   overdue: boolean                                   // computed: open and (due < today or timed due < now)
   etag: string; created_at: string; updated_at: string
@@ -128,7 +128,8 @@ interface Settings {
 | POST | /tasks/{id}/move | `{list_id?, section_id?, parent_id?, before_id?, after_id?}` (sort within the destination; `section_id: null` = no section, `parent_id: null` = top level) |
 | POST | /tasks/batch | `{ids, set?: {status?, list_id?, section_id?, due?, start?, priority?, someday?, add_tags?, remove_tags?}, action?: 'delete'|'complete'|'reopen'}` → `{updated: number}` |
 | POST | /tasks/{id}/attachments | multipart `files` → Task |
-| GET | /tasks/{id}/attachments/{aid} | the file |
+| POST | /tasks/{id}/attachments/pocket | `{items: [{uri, title, url, mime, size, app_name}]}` from Core's "Attach from Pocket" picker → Task; kept by reference (pocket:// address), not copied, not in CalDAV |
+| GET | /tasks/{id}/attachments/{aid} | the file (one kept in another Pocket app: a redirect to it) |
 | DELETE | /tasks/{id}/attachments/{aid} | |
 | GET | /tasks/{id}/ics | the raw iCalendar |
 | POST | /tasks/{id}/duplicate | |
@@ -219,6 +220,7 @@ use them without knowing anything else about Tasks. A signed-in person can call 
 | GET | /pocket/day/{YYYY-MM-DD}?tz= | that day in `tz` (IANA name; else the person's zone) → `{date, summary, items: [{id, time, title, sub, kind, done, url}], metrics: [{label, value}]}`. `kind`: `done` (finished that day, `time` = when), `due` (due that day and still open), `added` (made that day; the next round of a repeating task is not counted). A task shows once: done, else due, else added. `sub`: the list's name. `summary`: "4 done, 2 still due, 1 added", empty when nothing happened |
 | GET | /pocket/widget | the numbers of `/dashboard` → `{line: "2 due today, 1 late", metrics: [Today, Late, Done today], items: [{id, title, detail, url}], url: "/today"}`. Up to 8 rows: late ones, then today's, then what comes next; `detail`: `late`, `today`, the day it comes up (`tomorrow`, `Mon 30 Nov`), `due Mon 30 Nov` for a task of Today with a later deadline, else the list's name |
 | POST | /pocket/capture | `{request_id, kind?: "task", title?, text?, due?}` → 201 `{id, title, url}`. A new task in the list new tasks go to, in Today unless it has a `due` day. Without `title` the first line of `text` is the title and the rest the notes; with both, `text` is the notes. The same `request_id` (16–80 of `A-Z a-z 0-9 _ -`) again answers the same task and adds nothing; the same id with other words is a 400. Logged and announced like any new task, with source `capture` |
+| GET | /pocket/backlinks?kind=task&id= | "Linked from": the items in your other Pocket apps that point to this task, from Pocket Core → `{items: [{uri, app, app_name, icon, kind, title, url, updated_at}]}`; empty without Core. Signed-in person only (no link token) |
 
 ## Link scopes (Pocket Core)
 
@@ -230,3 +232,11 @@ use them without knowing anything else about Tasks. A signed-in person can call 
 (Pocket Move, for the person the link acts for).
 `pocket:search` → GET /pocket/search. `pocket:day` → GET /pocket/day/{date}. `pocket:widget` → GET /pocket/widget.
 `pocket:capture` → POST /pocket/capture. Each opens that one route and nothing else of the app.
+
+## Cross-app links
+
+Every task is `pocket://tasks/task/{id}` (opens at `/task/{id}`), every list `pocket://tasks/list/{id}` (`/list/{id}`).
+After any write (web, API, CalDAV, Nextcloud sync, capture, import) Tasks tells Pocket Core, in the background, what the
+task points to: the Pocket items attached to it and the addresses in its title, notes, URL and attachment links. A task in
+the trash points nowhere; one deleted for good (or with its list) is forgotten. Tasks written before are sent once per
+person on the first start with Core (setting `refs.backfilled`).

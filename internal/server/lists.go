@@ -580,6 +580,14 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err, "attachment")
 		return
 	}
+	if a.URI != "" { // kept in another Pocket app: open it there
+		if a.Link == "" {
+			writeErr(w, http.StatusNotFound, "kept in another Pocket app")
+			return
+		}
+		http.Redirect(w, r, a.Link, http.StatusFound)
+		return
+	}
 	if a.Type != "" {
 		w.Header().Set("Content-Type", a.Type)
 	}

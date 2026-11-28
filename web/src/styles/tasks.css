@@ -204,6 +204,10 @@ input.plain:hover { border-color: var(--border); }
 .subtask:hover .subtask-tools, .subtask:focus-within .subtask-tools { opacity: 1; }
 .dropzone { display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px dashed var(--border-strong); border-radius: 10px; padding: 12px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .dropzone.on, .dropzone:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--text-2); }
+.attach-row { display: flex; gap: 8px; align-items: stretch; }
+.attach-row .dropzone { flex: 1; min-width: 0; }
+.attach-row > .btn { align-self: center; flex-shrink: 0; }
+.task-detail .pocket-linked { margin-top: 0 !important; --line: var(--border); }
 .attachments { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .attachments li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .attachments li a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

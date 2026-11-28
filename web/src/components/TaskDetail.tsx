@@ -11,6 +11,8 @@ import { Markdown, toggleCheckbox } from '../lib/markdown'
 import { Confirm, Loading, Switch, useToast } from './ui'
 import { Icon } from './icons'
 import { AlarmEditor, DateButton, Dropdown, EstimateInput, ListSelect, PrioritySelect, RepeatEditor, SectionSelect, TagInput } from './pickers'
+import { AttachFromPocket, type PocketPick } from '../pocket-ui/AttachFromPocket'
+import { LinkedFrom } from '../pocket-ui/LinkedFrom'
 
 type Save = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 
@@ -57,6 +59,7 @@ export function TaskDetail({ id, onClose }: { id: number; onClose: () => void })
   const structural = async (fn: () => Promise<unknown>, msg?: string) => { try { await fn(); if (msg) toast(msg); await load(); bump() } catch (e) { toast((e as Error).message, 'err') } }
   const complete = () => t && toggle(t)
   const addSub = async (e: React.FormEvent) => { e.preventDefault(); if (!sub.trim() || !t) return; const title = sub.trim(); setSub(''); structural(() => api.post(`${V1}/tasks`, { title, parent_id: t.id, list_id: t.list_id, section_id: t.section_id })) }
+  const fromPocket = async (items: PocketPick[]) => { try { const x = await api.post<Task>(`${V1}/tasks/${id}/attachments/pocket`, { items }); setT(prev => prev ? { ...prev, attachments: x.attachments } : x); emitTask(x); toast(items.length === 1 ? 'Attached' : `${items.length} attached`) } catch (e) { toast((e as Error).message, 'err') } }
   const files = async (fs: File[]) => { if (!fs.length) return; try { const x = await upload<Task>(`${V1}/tasks/${id}/attachments`, 'files', fs); setT(prev => prev ? { ...prev, attachments: x.attachments } : x); emitTask(x); toast(fs.length === 1 ? 'Attached' : `${fs.length} files attached`) } catch (e) { toast((e as Error).message, 'err') } }
 
   if (err) return <aside className="task-detail"><div className="detail-head"><button type="button" className="btn ghost icon-only" onClick={onClose} aria-label="Close" title="Close (esc)"><Icon name="x" size={18} /></button></div><div className="callout danger m">{err}</div></aside>
@@ -103,12 +106,17 @@ export function TaskDetail({ id, onClose }: { id: number; onClose: () => void })
 
         <div className="detail-section">
           <h4>Attachments</h4>
-          <div className={`dropzone ${dropping ? 'on' : ''}`} onDragOver={e => { e.preventDefault(); setDropping(true) }} onDragLeave={() => setDropping(false)} onDrop={e => { e.preventDefault(); setDropping(false); files(Array.from(e.dataTransfer.files)) }} onClick={() => fileRef.current?.click()}>
-            <Icon name="upload" size={15} />Drop files here or <button type="button" className="link-btn">choose…</button>
-            <input ref={fileRef} type="file" multiple hidden onChange={e => { const f = Array.from(e.target.files || []); e.target.value = ''; files(f) }} />
+          <div className="attach-row">
+            <div className={`dropzone ${dropping ? 'on' : ''}`} onDragOver={e => { e.preventDefault(); setDropping(true) }} onDragLeave={() => setDropping(false)} onDrop={e => { e.preventDefault(); setDropping(false); files(Array.from(e.dataTransfer.files)) }} onClick={() => fileRef.current?.click()}>
+              <Icon name="upload" size={15} />Drop files here or <button type="button" className="link-btn">choose…</button>
+              <input ref={fileRef} type="file" multiple hidden onChange={e => { const f = Array.from(e.target.files || []); e.target.value = ''; files(f) }} />
+            </div>
+            <AttachFromPocket multiple className="btn sm" onPick={fromPocket} />
           </div>
-          {t.attachments?.length > 0 && <ul className="attachments">{t.attachments.map(a => <li key={a.id}><Icon name="clip" size={14} className="muted" /><a href={a.url || `${V1}/tasks/${t.id}/attachments/${a.id}`} target="_blank" rel="noreferrer">{a.name}</a><small className="muted">{bytes(a.size)}</small><button type="button" className="btn ghost icon-only xs" aria-label="Remove" title="Remove" onClick={() => structural(() => api.del(`${V1}/tasks/${t.id}/attachments/${a.id}`))}><Icon name="x" size={13} /></button></li>)}</ul>}
+          {t.attachments?.length > 0 && <ul className="attachments">{t.attachments.map(a => <li key={a.id}><Icon name={a.uri ? 'file' : 'clip'} size={14} className="muted" /><a href={a.url || `${V1}/tasks/${t.id}/attachments/${a.id}`} target="_blank" rel="noreferrer" title={a.app ? `${a.name} — ${a.app}` : a.name}>{a.name}</a>{a.app && <small className="muted">{a.app.replace(/^Pocket /, '')}</small>}{a.size > 0 && <small className="muted">{bytes(a.size)}</small>}<button type="button" className="btn ghost icon-only xs" aria-label="Remove" title="Remove" onClick={() => structural(() => api.del(`${V1}/tasks/${t.id}/attachments/${a.id}`))}><Icon name="x" size={13} /></button></li>)}</ul>}
         </div>
+
+        <LinkedFrom kind="task" id={t.id} className="detail-linked" />
 
         <div className="detail-section">
           <button type="button" className="detail-fold" aria-expanded={activityOpen} onClick={() => setActivityOpen(o => !o)}><Icon name={activityOpen ? 'chevron-down' : 'chevron-right'} size={13} />Activity</button>
