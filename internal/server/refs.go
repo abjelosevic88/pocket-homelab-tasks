@@ -22,7 +22,7 @@ import (
 
 // entities are the kinds of item Tasks holds and where one opens.
 var entities = []core.Entity{
-	{Kind: "task", Name: "Task", Path: "/task/{id}"},
+	{Kind: "task", Name: "Task", Path: "/task/{id}", Also: []string{"/list/{_}?task={id}"}},
 	{Kind: "list", Name: "List", Path: "/list/{id}"},
 }
 
