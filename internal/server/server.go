@@ -316,6 +316,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/export.ics", s.handleExportICS)
 			r.Post("/import", s.handleImport)
 			r.Get(strings.TrimPrefix(core.PortablePath, "/api/v1"), portable.Handler())
+			r.Get(strings.TrimPrefix(core.RecordsPath, "/api/v1"), s.recordsRoute().Handler())
 
 			r.Get("/pocket/search", core.SearchHandler(s.pocketSearch))
 			r.Get("/pocket/day/{date}", core.DayHandler(s.pocketDay))

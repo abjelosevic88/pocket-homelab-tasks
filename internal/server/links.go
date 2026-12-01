@@ -14,6 +14,7 @@ import (
 var linkOffers = []core.Offer{
 	{Scope: "tasks:read", Name: "Read your tasks", Description: "List and search your tasks, lists, tags and what is due (what Pocket Day shows in the journal)."},
 	{Scope: "tasks:write", Name: "Add and tick tasks", Description: "Create tasks, change them and mark them done (Pocket Notes' \"make this line a task\")."},
+	records.Offer(),
 }
 
 // portable is what Pocket Move may copy out and bring in for a person
@@ -60,8 +61,8 @@ var linkRoutes = appkit.Routes{
 }
 
 // linkAllows reports whether a link token with these scopes may make a
-// request: linkRoutes plus the Portable and Capabilities routes.
-var linkAllows = linkRoutes.Allow(portable, capabilities)
+// request: linkRoutes plus the Portable, Capabilities and records routes.
+var linkAllows = linkRoutes.Allow(portable, capabilities, records)
 
 // connModes are how each person reaches Nextcloud (Core, Direct or off), for
 // Core's map; appkit.ModeReporter (s.modes) sends them.
