@@ -40,6 +40,19 @@ var capabilities = core.Capabilities{
 	Day:     &core.DayFeed{Label: "Tasks", One: "task", Many: "tasks", Unit: "count", What: "The tasks you finished or added that day, and the ones due that day that are still open"},
 	Widget:  &core.Widget{Title: "Tasks today", What: "What is due today, what is late and what you finished today"},
 	Capture: &core.QuickCapture{Kinds: []core.CaptureKind{{Kind: "task", Label: "Task", What: "A new task in the list your new tasks go to (your Inbox unless you chose another)", Fields: []string{"title", "due"}}}},
+	// What waits is the Inbox as the sidebar counts it: open tasks still in
+	// the Inbox list. A day or Someday plans a task but leaves it there; only
+	// done, the Trash or a list take it out (capabilities.go).
+	Waiting: &core.WaitingList{What: "The tasks still in your Inbox: not done yet and not moved to a list", Kinds: []core.WaitingKind{
+		{Kind: "task", One: "task", Many: "tasks", Actions: []core.WaitingAction{
+			{Action: "done", Label: "Done", What: "Marks the task as done. A repeating task comes back on its next day", Style: "primary"},
+			{Action: "today", Label: "Today", What: "Puts the task in Today. It stays in your Inbox until it is done or moved to a list"},
+			{Action: "tomorrow", Label: "Tomorrow", What: "Starts the task tomorrow. It stays in your Inbox until it is done or moved to a list"},
+			{Action: "date", Label: "Pick a day", What: "Starts the task on the day you pick. It stays in your Inbox until it is done or moved to a list", Input: "date"},
+			{Action: "someday", Label: "Someday", What: "Puts the task on the Someday shelf. It stays in your Inbox until it is done or moved to a list"},
+			{Action: "trash", Label: "Move to Trash", What: "Moves the task and its subtasks to the Trash, where they can be restored", Style: "danger"},
+		}},
+	}},
 }
 
 // serviceUses are the third-party services reached through Core for a person.

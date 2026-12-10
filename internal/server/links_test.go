@@ -117,7 +117,8 @@ func fakeCore(t *testing.T) *httptest.Server {
 		var in struct{ Token string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		scope := map[string]string{"pcx_read": "tasks:read", "pcx_rw": "tasks:read tasks:write",
-			"pcx_search": "pocket:search", "pcx_day": "pocket:day", "pcx_widget": "pocket:widget", "pcx_capture": "pocket:capture"}[in.Token]
+			"pcx_search": "pocket:search", "pcx_day": "pocket:day", "pcx_widget": "pocket:widget", "pcx_capture": "pocket:capture",
+			"pcx_waiting": "pocket:waiting", "pcx_decide": "pocket:decide"}[in.Token]
 		if scope == "" {
 			_, _ = w.Write([]byte(`{"active":false}`))
 			return

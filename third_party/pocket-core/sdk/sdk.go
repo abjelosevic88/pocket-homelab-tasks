@@ -94,6 +94,9 @@ type Offer struct {
 	Scope       string `json:"scope"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
+	// Admin: only people who are admins of Core get a token for it (Core
+	// answers admin_only for anyone else). ScopeHomelab is always admin-only.
+	Admin bool `json:"admin,omitempty"`
 }
 
 // Use asks for scopes in another app; Core creates one link per scope.
@@ -184,6 +187,13 @@ type Introspection struct {
 		Slug string `json:"slug"`
 		Name string `json:"name"`
 	} `json:"app,omitempty"`
+	// Client is the AI connection behind a pcu_mcp_ token (Core's MCP
+	// gateway calling the app for an assistant): its client id and the name
+	// the person approved. Nil for every other token.
+	Client *struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"client,omitempty"`
 }
 
 // Options tune the client.

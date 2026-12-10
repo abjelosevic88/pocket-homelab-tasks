@@ -117,6 +117,11 @@ All screenshots use the built-in demo data. [How to refresh them](docs/screensho
   what is due, what is late, what is done) and `POST /api/v1/pocket/capture` (a quick line typed in
   the Hub becomes a task in the list your new tasks go to; sent twice, it is still one task).
   Nothing about Tasks has to be added to those apps.
+- Your Inbox shows up in Pocket Hub's "Needs you" list, next to what waits in your other apps: the
+  tasks still in the Inbox, the same ones the sidebar counts. Each can be settled there with one tap:
+  Done, Today, Tomorrow, Pick a day, Someday or Move to Trash, each doing what the same button does
+  in Tasks. A task leaves the list when it is done, in the Trash or moved to a list; a day or
+  Someday plans it and it stays in the Inbox (`GET` and `POST /api/v1/pocket/waiting`).
 
 ## Run it
 

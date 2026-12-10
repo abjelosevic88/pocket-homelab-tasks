@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,9 +17,10 @@ import (
 	"github.com/abjelosevic88/pocket-homelab-tasks/internal/store"
 )
 
-// The four routes behind `capabilities` (links.go): /api/v1/pocket/search,
-// /day/{date}, /widget and /capture. Each runs as the request's person and
-// sees only their tasks; the SDK's handlers check and cap what goes in and out.
+// The routes behind `capabilities` (links.go): /api/v1/pocket/search,
+// /day/{date}, /widget, /capture and /waiting. Each runs as the request's
+// person and sees only their tasks; the SDK's handlers check and cap what
+// goes in and out.
 
 // taskURL opens a task in the app: its list, with the task's panel open
 // (what the command palette links to).
@@ -319,6 +321,222 @@ func (s *Server) pocketCapture(r *http.Request, in core.CaptureInput) (*core.Cap
 		if kept, rerr := replay(); kept != nil || rerr != nil {
 			return kept, rerr
 		}
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ---------- waiting ----------
+
+// waits reports whether a task is in the person's Inbox as the dashboard
+// counts it (store.Dashboard): theirs, not in the trash, open, and still in
+// the Inbox list. Subtasks of an Inbox task count there too.
+func waits(t *store.Task, uid, inboxID int64) bool {
+	return t != nil && t.UserID == uid && t.DeletedAt == "" && t.Open() && t.ListID == inboxID
+}
+
+// inToday reports whether the Today view shows an open task.
+func inToday(t *store.Task, today string) bool {
+	st, du := ical.Day(t.StartStr()), ical.Day(t.DueStr())
+	return !t.Someday && ((st != "" && st <= today) || (du != "" && du <= today))
+}
+
+func dayAfter(day string, loc *time.Location) string {
+	d, err := time.ParseInLocation(ical.DayLayout, day, loc)
+	if err != nil {
+		return day
+	}
+	return d.AddDate(0, 0, 1).Format(ical.DayLayout)
+}
+
+// waitingActions are the actions that fit a waiting task, in the order to
+// show: a day that would change nothing is left out, and a task on the
+// Someday shelf is not given a day (a day alone would not take it off).
+func waitingActions(t *store.Task, today string, loc *time.Location) []string {
+	out := []string{"done"}
+	if !t.Someday {
+		if !inToday(t, today) {
+			out = append(out, "today")
+		}
+		if ical.Day(t.StartStr()) != dayAfter(today, loc) {
+			out = append(out, "tomorrow")
+		}
+		out = append(out, "date", "someday")
+	}
+	return append(out, "trash")
+}
+
+// waitingDetail is the second line of a waiting task: where it stands
+// ("today", "late", "due Mon 30 Nov", "someday") and how long it has been
+// there; a subtask names its task instead of its age.
+func waitingDetail(t, parent *store.Task, today string, loc *time.Location) string {
+	var parts []string
+	if parent != nil {
+		parts = append(parts, "part of "+parent.Title)
+	}
+	st, du := ical.Day(t.StartStr()), ical.Day(t.DueStr())
+	switch {
+	case t.Someday:
+		parts = append(parts, "someday")
+	case du != "" && du < today:
+		parts = append(parts, "late")
+	case inToday(t, today):
+		parts = append(parts, "today")
+	case du != "" && (st == "" || du <= st):
+		parts = append(parts, "due "+dayWord(du, today, loc))
+	case st != "":
+		parts = append(parts, dayWord(st, today, loc))
+	}
+	if at := store.ParseTime(t.CreatedAt); parent == nil && !at.IsZero() {
+		now, _ := time.ParseInLocation(ical.DayLayout, today, loc)
+		made, _ := time.ParseInLocation(ical.DayLayout, at.In(loc).Format(ical.DayLayout), loc)
+		switch days := int(now.Sub(made).Hours()/24 + 0.5); {
+		case days <= 0:
+			parts = append(parts, "added today")
+		case days == 1:
+			parts = append(parts, "added yesterday")
+		default:
+			parts = append(parts, "added "+strconv.Itoa(days)+" days ago")
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// pocketWaiting lists the person's Inbox: the open tasks still in the Inbox
+// list, the pile the sidebar and /dashboard count as "inbox". In the order of
+// the Inbox page (the person's own), each task followed by its subtasks.
+func (s *Server) pocketWaiting(r *http.Request, limit int) (*core.WaitingData, error) {
+	ctx, uid := r.Context(), me(r)
+	inbox, err := s.store.Inbox(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	ts, total, err := s.store.ListTasks(ctx, uid, store.Query{ListID: inbox.ID, Status: "open"}, inbox.ID)
+	if err != nil {
+		return nil, err
+	}
+	today, _, loc := s.today(ctx, uid)
+	out := &core.WaitingData{Total: total, URL: "/inbox"}
+	var walk func(t, parent *store.Task)
+	walk = func(t, parent *store.Task) {
+		if len(out.Items) >= limit {
+			return
+		}
+		it := core.WaitingItem{ID: strconv.FormatInt(t.ID, 10), Kind: "task", Title: t.Title, Detail: waitingDetail(t, parent, today, loc),
+			Text: plainText(t.Notes), URL: taskURL(t), Actions: waitingActions(t, today, loc)}
+		if at := store.ParseTime(t.CreatedAt); !at.IsZero() {
+			it.Since = at.UTC().Format(time.RFC3339)
+		}
+		out.Items = append(out.Items, it)
+		for _, c := range t.Subtasks {
+			walk(c, t)
+		}
+	}
+	for _, t := range nestSubtasks(ts) {
+		walk(t, nil)
+	}
+	return out, nil
+}
+
+// pocketDecide does one of the Inbox's own actions to one waiting task, the
+// way the app's buttons do it: done is POST /tasks/{id}/complete (a repeating
+// task spawns its next round), today, tomorrow, a day and Someday are the
+// When and Someday of PUT /tasks/{id}, trash is DELETE /tasks/{id}. Only a
+// task of the person that is in the Inbox now; anything else no longer waits.
+// The same request_id again answers the same and does nothing: the receipt is
+// written in the transaction that changes the task.
+func (s *Server) pocketDecide(r *http.Request, in core.DecideInput) (*core.DecideResult, error) {
+	ctx, uid := r.Context(), me(r)
+	op, err := core.NewOperation(fmt.Sprintf("tasks:user:%d:%s", uid, core.WaitingPath), in.RequestID, in)
+	if err != nil {
+		return nil, err
+	}
+	var res core.DecideResult
+	replay := func() (*core.DecideResult, error) {
+		found, err := op.Replay(ctx, s.store.DB, &res)
+		switch {
+		case errors.Is(err, core.ErrOperationConflict):
+			return nil, fmt.Errorf("%w: this was already decided another way", core.ErrDecide)
+		case err != nil || !found:
+			return nil, err
+		}
+		return &res, nil
+	}
+	if kept, err := replay(); kept != nil || err != nil {
+		return kept, err
+	}
+
+	id, err := strconv.ParseInt(in.ID, 10, 64)
+	if err != nil {
+		return nil, core.ErrNotWaiting
+	}
+	inbox, err := s.store.Inbox(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.store.GetTask(ctx, uid, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, core.ErrNotWaiting
+	case err != nil:
+		return nil, err
+	case !waits(t, uid, inbox.ID):
+		// the same decision sent twice at once: the other one just made it
+		if kept, rerr := replay(); kept != nil || rerr != nil {
+			return kept, rerr
+		}
+		return nil, fmt.Errorf("task %d: %w", id, core.ErrNotWaiting)
+	}
+	today, _, loc := s.today(ctx, uid)
+	keep := func(tx *sql.Tx) error { return op.Save(ctx, tx, res) }
+	// set changes fields as PUT /tasks/{id} does
+	set := func(line string, field string, value any) error {
+		b, _ := json.Marshal(value)
+		if err := s.patch(ctx, t, map[string]json.RawMessage{field: b}); err != nil {
+			return fmt.Errorf("%w: %s", core.ErrDecide, err.Error())
+		}
+		res = core.DecideResult{Line: line, Waiting: waits(t, uid, inbox.ID), URL: taskURL(t)}
+		return s.saveTask(ctx, t, "waiting", "updated", keep)
+	}
+	// startOn moves the When to a day and keeps its time of day, as the When panel does
+	startOn := func(day string) error {
+		if t.Someday {
+			return fmt.Errorf("%w: this task is on the Someday shelf", core.ErrDecide)
+		}
+		line := "Starts " + dayWord(day, today, loc)
+		if day <= today {
+			line = "In Today"
+		}
+		if st := t.StartStr(); st != "" && !ical.IsDay(st) {
+			day += st[len(ical.DayLayout):]
+		}
+		return set(line, "start", day)
+	}
+	switch in.Action {
+	case "done":
+		res = core.DecideResult{Line: "Done", URL: taskURL(t)}
+		_, err = s.complete(ctx, t, true, "waiting", keep)
+	case "today":
+		err = startOn(today)
+	case "tomorrow":
+		err = startOn(dayAfter(today, loc))
+	case "date":
+		err = startOn(in.Value)
+	case "someday":
+		err = set("On the Someday shelf", "someday", true)
+	case "trash":
+		res = core.DecideResult{Line: "Moved to the Trash", URL: "/trash"}
+		err = s.trash(ctx, t, "waiting", keep)
+	default:
+		return nil, fmt.Errorf("%w: this cannot be done to a task here", core.ErrDecide)
+	}
+	if err != nil && !errors.Is(err, core.ErrDecide) {
+		// the same decision sent twice at once: the other one made it
+		if kept, rerr := replay(); kept != nil || rerr != nil {
+			return kept, rerr
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &res, nil

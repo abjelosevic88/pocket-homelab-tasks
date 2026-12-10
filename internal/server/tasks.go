@@ -972,19 +972,29 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err, "get task")
 		return
 	}
-	if err := s.store.SoftDeleteTask(ctx, uid, id, s.taskEvent(ctx, t, "deleted", "api", nil)); err != nil {
+	if err := s.trash(ctx, t, "api"); err != nil {
 		s.fail(w, err, "delete task")
 		return
 	}
-	s.touch()
-	go s.syncSoon(uid)
-	s.store.AddActivity(ctx, uid, id, "deleted", "api")
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// trash moves a task and its subtasks to the trash and tells the world.
+// after runs in the same transaction as the write.
+func (s *Server) trash(ctx context.Context, t *store.Task, source string, after ...core.CommitHook) error {
+	hooks := append([]core.CommitHook{s.taskEvent(ctx, t, "deleted", source, nil)}, after...)
+	if err := s.store.SoftDeleteTask(ctx, t.UserID, t.ID, hooks...); err != nil {
+		return err
+	}
+	s.touch()
+	go s.syncSoon(t.UserID)
+	s.store.AddActivity(ctx, t.UserID, t.ID, "deleted", source)
+	return nil
+}
+
 // complete marks a task done (or open again) and spawns the next occurrence
-// of a repeating one.
-func (s *Server) complete(ctx context.Context, t *store.Task, done bool, source string) (*store.Task, error) {
+// of a repeating one. after runs in the transaction that changes the status.
+func (s *Server) complete(ctx context.Context, t *store.Task, done bool, source string, after ...core.CommitHook) (*store.Task, error) {
 	if done == (t.Status == ical.StatusDone) {
 		return nil, nil
 	}
@@ -998,7 +1008,7 @@ func (s *Server) complete(ctx context.Context, t *store.Task, done bool, source 
 	if !done {
 		kind = "reopened"
 	}
-	if err := s.saveTask(ctx, t, source, kind); err != nil {
+	if err := s.saveTask(ctx, t, source, kind, after...); err != nil {
 		return nil, err
 	}
 	if done && t.Repeat != nil {
