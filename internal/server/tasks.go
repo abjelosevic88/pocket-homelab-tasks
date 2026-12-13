@@ -785,7 +785,7 @@ func (s *Server) newTask(ctx context.Context, uid int64, raw map[string]json.Raw
 	if !hasKey(raw, "start") {
 		s.startToday(ctx, t)
 	}
-	if len(t.Alarms) == 0 && st.DefaultAlarm != "" && !hasKey(raw, "alarms") && ((t.Due != nil && !ical.IsDay(*t.Due)) || (t.Start != nil && !ical.IsDay(*t.Start))) {
+	if len(t.Alarms) == 0 && st.DefaultAlarm != "" && !hasKey(raw, "alarms") && timed(t) {
 		t.Alarms = []ical.Alarm{{Trigger: st.DefaultAlarm}}
 	}
 	if err := s.saveTask(ctx, t, "api", "created"); err != nil {
@@ -795,6 +795,12 @@ func (s *Server) newTask(ctx context.Context, uid int64, raw map[string]json.Raw
 }
 
 func hasKey(m map[string]json.RawMessage, k string) bool { _, ok := m[k]; return ok }
+
+// timed reports whether a task has a time of day, on its deadline or its start: what the
+// default alarm is for.
+func timed(t *store.Task) bool {
+	return (t.Due != nil && !ical.IsDay(*t.Due)) || (t.Start != nil && !ical.IsDay(*t.Start))
+}
 
 // startToday makes a new top-level task with no date land in Today (setting
 // default_start, on unless "none"): an explicit "start": null, a deadline,
@@ -895,7 +901,7 @@ func (s *Server) handleQuick(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.applyParsed(ctx, t, p)
-	if len(t.Alarms) == 0 && st.DefaultAlarm != "" && ((t.Due != nil && !ical.IsDay(*t.Due)) || (t.Start != nil && !ical.IsDay(*t.Start))) {
+	if len(t.Alarms) == 0 && st.DefaultAlarm != "" && timed(t) {
 		t.Alarms = []ical.Alarm{{Trigger: st.DefaultAlarm}}
 	}
 	parsed := map[string]any{"title": p.Title, "start": p.Start, "due": p.Due, "list_id": t.ListID, "tags": t.Tags, "priority": t.Priority, "repeat": t.Repeat, "alarm": p.Alarm, "someday": p.Someday, "estimate_min": p.EstimateMin, "section": p.Section, "notes": p.Notes}

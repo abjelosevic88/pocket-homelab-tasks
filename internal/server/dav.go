@@ -1188,12 +1188,25 @@ func (s *Server) davResource(ctx context.Context, w http.ResponseWriter, r *http
 			}
 		}
 		wasDone := exists && t.Status == ical.StatusDone
+		wasTimed := exists && timed(t)
 		t.ListID = l.ID
 		t.ICS = cal.String()
 		t.ETag = ical.ETag(t.ICS)
 		s.fromICal(ctx, it, t)
 		if t.Title == "" {
 			t.Title = "Untitled"
+		}
+		// A timed task that comes without an alarm gets the person's default one, as a task made
+		// in the app does: a client with no alarm editor (the Pocket phone apps) sends none, and
+		// without an alarm nothing reminds. Only when the task is new or has just got its time,
+		// so an alarm taken off afterwards stays off.
+		defaulted := false
+		if len(t.Alarms) == 0 && !wasTimed && timed(t) && t.Open() {
+			if st, _ := s.store.GetSettings(ctx, t.UserID); st.DefaultAlarm != "" {
+				t.Alarms = []ical.Alarm{{Trigger: st.DefaultAlarm}}
+				s.render(ctx, t)
+				defaulted = true
+			}
 		}
 		kind := "updated"
 		if !exists {
@@ -1215,7 +1228,11 @@ func (s *Server) davResource(ctx context.Context, w http.ResponseWriter, r *http
 		s.touch()
 		s.store.AddActivity(ctx, uid, t.ID, kind, "caldav")
 		go s.syncSoon(uid)
-		w.Header().Set("ETag", t.ETag)
+		// With the alarm added, what is stored is no longer what was sent: no ETag then, so
+		// the client reads the task again instead of taking its own copy for the stored one.
+		if !defaulted {
+			w.Header().Set("ETag", t.ETag)
+		}
 		if exists && kind != "created" {
 			w.WriteHeader(http.StatusNoContent)
 		} else {

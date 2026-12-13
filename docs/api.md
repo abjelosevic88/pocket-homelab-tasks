@@ -77,7 +77,7 @@ interface Settings {
   default_start: 'today'|'none'      // the When of a new top-level task with no date/deadline/someday ("today" by default)
   default_estimate_min: number       // 30
   day_start: string                  // "09:00": when an all-day task's reminder and the mirror's timed-for-all-day use
-  default_alarm: string              // "" | "PT0S" | "-PT15M" | … added to new timed tasks made here
+  default_alarm: string              // "" | "PT0S" | "-PT15M" | … added to a timed task made without one, here or over CalDAV
   show_done_in_lists: boolean
   logbook_group: 'day'|'list'
   timezone: string                   // IANA, defaults to the server's TZ
